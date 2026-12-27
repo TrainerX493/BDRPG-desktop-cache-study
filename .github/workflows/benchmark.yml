@@ -1,0 +1,198 @@
+# TrainerX493/BDRPG#379. Only the first dispatch can execute the eight jobs.
+name: Desktop cache study
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    if: github.run_number == 1 && github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    name: ${{ matrix.phase }}-${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arm: legacy
+            phase: seed
+            source: 820464361b12afaa02ce9c1643847831160bc22f
+          - arm: profile
+            phase: seed
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: desktop
+    steps: &desktop
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: TrainerX493/BDRPG
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - name: Install Bevy's Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - name: Record source and runner
+        env:
+          EXPECTED: ${{ matrix.source }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          echo "Source $(git rev-parse HEAD) $(git rev-parse HEAD^{tree})"
+          echo "Runner $ImageOS $ImageVersion $(uname -m) $(nproc)"
+          grep -m1 'model name' /proc/cpuinfo
+          grep 'MemTotal' /proc/meminfo
+          rustc --version
+          cargo --version
+          sha256sum ../rust-toolchain.toml Cargo.lock
+          if [ "$EXPECTED" = "820464361b12afaa02ce9c1643847831160bc22f" ]; then
+            test ! -e .cargo/config.toml
+          else
+            echo "3a9aec45eb0360381b5222112dc03b93ac5139aec1fe2c5b6a999701c554016c  .cargo/config.toml" | sha256sum -c -
+          fi
+      - name: Restore the Cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &cached |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            desktop/target
+          key: >-
+            ${{ matrix.arm == 'legacy'
+            && format('desktop-{0}-{1}-{2}', runner.os, hashFiles('rust-toolchain.toml'), hashFiles('desktop/Cargo.lock'))
+            || format('study379-profile-{0}-{1}-{2}-{3}', runner.os, hashFiles('rust-toolchain.toml'), hashFiles('desktop/Cargo.lock'), hashFiles('desktop/.cargo/config.toml')) }}
+      - name: Check cache identity
+        env:
+          PHASE: ${{ matrix.phase }}
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+          KEY: ${{ steps.cache.outputs.cache-primary-key }}
+          MATCH: ${{ steps.cache.outputs.cache-matched-key }}
+        run: |
+          echo "CacheIdentity $PHASE $KEY ${HIT:-miss} ${MATCH:-none}"
+          test -n "$KEY"
+          if [ "$PHASE" = seed ]; then
+            test -z "$MATCH"
+          else
+            test "$HIT" = true
+            test "$MATCH" = "$KEY"
+          fi
+      - name: Fingerprint restored libraries
+        run: &snapshot |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, re
+          count = 0
+          for f in sorted(Path('target/debug').rglob('lib*.rlib')):
+              if not re.fullmatch(r'lib(egui|epaint|harfrust|vello_cpu)-[0-9a-f]+[.]rlib', f.name):
+                  continue
+              info = f.stat()
+              with f.open('rb') as data:
+                  digest = hashlib.file_digest(data, 'sha256').hexdigest()
+              print('Library', f, info.st_ino, info.st_mtime_ns, info.st_size, digest)
+              count += 1
+          print('LibraryCount', count)
+          PY
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features remote -- -D warnings
+      - run: cargo build --locked
+      - run: cargo test --locked
+      - run: cargo test --locked --features remote
+      - name: Fingerprint completed libraries
+        run: *snapshot
+      - name: Save the Cargo cache
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *cached
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Show free disk space
+        if: always()
+        working-directory: .
+        run: df -h /
+
+  warm1:
+    needs: seed
+    if: github.run_number == 1 && github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    name: ${{ matrix.phase }}-${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arm: legacy
+            phase: warm1
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+          - arm: profile
+            phase: warm1
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: desktop
+    steps: *desktop
+
+  warm2:
+    needs: warm1
+    if: github.run_number == 1 && github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    name: ${{ matrix.phase }}-${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arm: profile
+            phase: warm2
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+          - arm: legacy
+            phase: warm2
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: desktop
+    steps: *desktop
+
+  warm3:
+    needs: warm2
+    if: github.run_number == 1 && github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    name: ${{ matrix.phase }}-${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arm: legacy
+            phase: warm3
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+          - arm: profile
+            phase: warm3
+            source: 591989c75574bc318d59bf329442fc6b9c54d75a
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: desktop
+    steps: *desktop
